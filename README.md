@@ -15,23 +15,17 @@ list.
 
 ## Status
 
-This is a **personal research and teaching project**, not (yet) a public
-service. A couple of things to know before relying on it:
+This is a **personal research and teaching project**, not a guaranteed
+production service. A couple of things to know before relying on it:
 
-- **Not publicly hosted yet.** Right now the API only runs locally
-  (`http://127.0.0.1:8000`, see [Running it](#running-it-yourself) below).
-  When it does go public, it will live at a subdomain under
-  [blucap.github.io](https://blucap.github.io) — the examples below use a
-  `BASE_URL` variable so you only need to change one line once that happens.
+- **Hosted at `http://api.blucap.net:8001`.** Self-hosted on a personal
+  machine, no SLA or uptime guarantee. Want your own copy with your own
+  data instead? See [Running it yourself](#running-it-yourself) and
+  [Populating `data/parsed`](#populating-dataparsed) below.
 - **No auth, no CORS, no pagination.** Scope is personal/teaching use, so the
   API is intentionally minimal.
-- **Programmatic access to RBNZ's site is gated** — the raw spreadsheets
-  behind this API are currently downloaded by hand, not fetched
-  automatically, pending RBNZ whitelisting a static IP. This doesn't affect
-  querying the parsed data below; it only affects how often the underlying
-  tables get refreshed.
-- Publishing this as a public read-only service is a possibility later, but
-  that needs separate permission from RBNZ first.
+- Publishing this as a promoted, guaranteed-uptime public service is a
+  possibility later, but that needs separate permission from RBNZ first.
 
 ## Data source & attribution
 
@@ -151,7 +145,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import requests
 
-BASE_URL = "http://127.0.0.1:8000"  # -> a blucap.github.io subdomain once public
+BASE_URL = "http://api.blucap.net:8001"  # -> "http://127.0.0.1:8000" if running your own copy locally
 
 def get(path, **params):
     response = requests.get(f"{BASE_URL}{path}", params=params)
