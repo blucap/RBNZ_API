@@ -1,0 +1,476 @@
+# RBNZ Statistics API
+
+A small FastAPI service that parses the Reserve Bank of New Zealand's published
+statistics spreadsheets into one consistent long (tidy) format and serves them
+over HTTP, so you can pull a clean time series with one request instead of
+hunting through dozens of Excel files by hand.
+
+60 tables are parsed so far (562,021 rows) across the B, C, H, J, L, M, R, S
+and T series, plus the Bank Financial Strength Dashboard — exchange rates,
+interest rates, household and business lending, bank liquidity, CPI/GDP/
+labour market indicators, bank balance sheets/income statements, the Reserve
+Bank's own balance sheet, household surveys, non-bank lending institutions,
+and insurance company financials. Call `GET /tables` for the full, current
+list.
+
+## Status
+
+This is a **personal research and teaching project**, not (yet) a public
+service. A couple of things to know before relying on it:
+
+- **Not publicly hosted yet.** Right now the API only runs locally
+  (`http://127.0.0.1:8000`, see [Running it](#running-it-yourself) below).
+  When it does go public, it will live at a subdomain under
+  [blucap.github.io](https://blucap.github.io) — the examples below use a
+  `BASE_URL` variable so you only need to change one line once that happens.
+- **No auth, no CORS, no pagination.** Scope is personal/teaching use, so the
+  API is intentionally minimal.
+- **Programmatic access to RBNZ's site is gated** — the raw spreadsheets
+  behind this API are currently downloaded by hand, not fetched
+  automatically, pending RBNZ whitelisting a static IP. This doesn't affect
+  querying the parsed data below; it only affects how often the underlying
+  tables get refreshed.
+- Publishing this as a public read-only service is a possibility later, but
+  that needs separate permission from RBNZ first.
+
+## Data source & attribution
+
+All data originates from the Reserve Bank of New Zealand's published
+statistics series:
+<https://www.rbnz.govt.nz/statistics/series/data-file-index-page>
+
+RBNZ permits its statistics to be copied, distributed and adapted subject to
+the conditions on its
+[terms of use](https://www.rbnz.govt.nz/site-information/terms-of-use) and
+[copyright](https://www.rbnz.govt.nz/site-information/copyright) pages. If
+you redistribute anything derived from this API, carry that attribution and
+link back to the source file with it.
+
+## Running it yourself
+
+```bash
+uv sync
+uv run uvicorn rbnz.api.app:app --reload
+```
+
+The server starts on `http://127.0.0.1:8000` and loads every
+`data/parsed/*.parquet` file into memory at startup. `data/parsed/` isn't
+shipped in this repo (see "Populating `data/parsed`" below) — until you
+populate it, the server will exit at startup with
+`RuntimeError: No parsed tables found in data/parsed`.
+
+## Populating `data/parsed`
+
+This repo ships the parsers, not the data itself. `rbnz/ingest.py` is the
+full automated pipeline (download from RBNZ, reparse every table, restart
+the API service) used to run this project's own deployment, but it assumes
+two things that are specific to that deployment and won't be true for you
+out of the box:
+
+- **Whitelisted access to rbnz.govt.nz.** RBNZ's site sits behind
+  Cloudflare, and RBNZ requires programmatic access to be arranged with
+  them directly — a whitelisted source IP plus a custom `User-Agent` (see
+  the `USER_AGENT` constant in `rbnz/ingest.py`). Don't attempt to route
+  around a Cloudflare challenge by any other means (fingerprint spoofing,
+  headless-browser tricks, etc.) — if you're not whitelisted, download
+  manually instead (below), or get in touch with RBNZ about your own use
+  case.
+- **Local systemd services.** `rbnz/ingest.py` restarts services named in
+  `API_SERVICES` after every reparse; that list is empty by default here,
+  so this step is a no-op unless you've set up your own systemd units.
+
+The simplest way to get data locally, without any RBNZ arrangement, is the
+manual path the pipeline itself falls back on:
+
+1. Visit the
+   [RBNZ Data file index page](https://www.rbnz.govt.nz/statistics/series/data-file-index-page)
+   in a browser and download the `.xlsx` files for the tables you want (or
+   all of them) into `data/raw/downthemall/`.
+2. Run `uv run python -m rbnz.parsers.organize_downloads` to sort them into
+   the `data/raw/<code>/<date>/<file>.xlsx` snapshot layout every parser
+   expects.
+3. Run each table's parser module to populate `data/parsed/`, e.g.
+   `uv run python -m rbnz.parsers.b1`. Repeat for whichever tables you
+   downloaded — see `rbnz/parsers/` for the full list, one module per table
+   (`b1.py`, `c30.py`, `m1.py`, ...).
+
+If you do have your own RBNZ programmatic-access arrangement, `rbnz/ingest.py`
+handles all three steps (plus dedup and retry logic) in one run:
+`uv run python -m rbnz.ingest`.
+
+## API reference
+
+| Endpoint | Description |
+|---|---|
+| `GET /health` | Liveness check. |
+| `GET /tables` | List every parsed table, with row/entity counts. |
+| `GET /tables/{table_code}/entities` | List every entity (series) in a table, with labels, unit, and date range. |
+| `GET /tables/{table_code}/data` | Bulk long-format rows for a table, optionally filtered by `entity_code` (repeatable), `start`, `end`. |
+| `GET /series/{table_code}/{entity_code}` | One series' full metadata plus its data points — the one you'll use most. |
+
+Both data endpoints accept `start`/`end` (ISO dates) and
+`include_provenance=true` (adds `source_file`, `snapshot_date`,
+`date_applied`, `period_precision` per row — omitted by default to keep
+responses lean). Wherever `entity_code` appears in a path or query param
+(`/series/{table_code}/{entity_code}`, `/tables/{table_code}/data?entity_code=...`),
+it accepts either the raw `entity_code` **or** the friendly `entity_slug`
+below — whichever you have to hand — and a bulk request can even mix both in
+the same call.
+
+Every entity carries:
+- `entity_code` — the raw RBNZ series id (e.g. `EXR.DS11.D06`), kept for
+  provenance/traceability back to the source spreadsheet.
+- `entity_slug` — a friendly alternative id built from the series' own
+  label/category (e.g. `USD.D`, `Income_statement.Profit_after_tax`) —
+  usable anywhere `entity_code` is accepted, and generally what you want to
+  type by hand. Unique within a table, not globally (the same table_code
+  scope that already applies to `entity_code`).
+- `entity_label` — a human-readable description, cleaned of spreadsheet
+  clutter (leading reference codes, Excel formula cross-references).
+- `entity_label_code` — the spreadsheet's own leading reference code split
+  out on its own (e.g. `"A1"`), where the source label had one — `null`
+  otherwise.
+- `series_group` — the section/heading the series sits under in the source
+  file.
+- `institution` — populated only for the Bank Financial Strength Dashboard
+  (a bank-by-bank panel); `null` everywhere else.
+- `unit`, `rbnz_series_id`.
+
+## Python examples
+
+These use [`requests`](https://pypi.org/project/requests/),
+[`pandas`](https://pypi.org/project/pandas/) and
+[`matplotlib`](https://pypi.org/project/matplotlib/)
+(`pip install requests pandas matplotlib` — none of these are dependencies
+of this project itself, which is server-only). A shared helper:
+
+```python
+import datetime
+
+import matplotlib.pyplot as plt
+import pandas as pd
+import requests
+
+BASE_URL = "http://127.0.0.1:8000"  # -> a blucap.github.io subdomain once public
+
+def get(path, **params):
+    response = requests.get(f"{BASE_URL}{path}", params=params)
+    response.raise_for_status()
+    return response.json()
+```
+
+Most examples below wrap the request in a small function — one line to call,
+returns the `DataFrame`, and plots it along the way — rather than repeating
+the same fetch/print/plot steps inline for every series. That keeps the
+variable space tidy in a notebook, and makes each one trivially reusable for
+a different entity (see `fx("AUD")` right after `fx("USD")` below).
+
+Discovering what's queryable in a table (works for any `table_code`):
+
+```python
+entities = get("/tables/M1/entities")
+for e in entities[:5]:
+    print(e["entity_slug"], "-", e["entity_label"], f"({e['unit']})")
+```
+
+### B2 — Official Cash Rate (OCR)
+
+```python
+def ocr(entity_slug="Cash_rate.Official_Cash_Rate_OCR", freq="D"):
+    data = get(f"/series/B2/{entity_slug}.{freq}")
+    latest = data["data"][-1]
+    date = datetime.date.fromisoformat(latest["period"])
+    print(f"The latest OCR, on {date:%d %B %Y}, is {latest['value']:.2f}%.")
+
+    df = pd.DataFrame(data["data"])
+    df["period"] = pd.to_datetime(df["period"])
+    df = df.set_index("period").rename(columns={"value": "OCR"})
+    df.plot(title="Official Cash Rate (OCR)")
+    return df
+
+df_ocr = ocr()
+# The latest OCR, on 30 July 2026, is 2.50%.
+```
+
+### B1 — exchange rates & TWI
+
+```python
+def fx(currency, freq="D"):
+    data = get(f"/series/B1/{currency}.{freq}")
+    latest = data["data"][-1]
+    date = datetime.date.fromisoformat(latest["period"])
+    print(f"The latest NZD/{currency} exchange rate, on {date:%d %B %Y}, is {latest['value']:.3f} {currency} per NZD.")
+
+    df = pd.DataFrame(data["data"])
+    df["period"] = pd.to_datetime(df["period"])
+    df = df.set_index("period").rename(columns={"value": f"{currency}/NZD"})
+    df.plot()
+    return df
+
+df_usd = fx("USD")
+# The latest NZD/USD exchange rate, on 31 July 2026, is 0.587 USD per NZD.
+```
+
+The same function works for any currency B1 covers — just call it again:
+
+```python
+df_aud = fx("AUD")
+# The latest NZD/AUD exchange rate, on 31 July 2026, is 0.835 AUD per NZD.
+```
+
+### C30 — mortgage lending by loan-to-value ratio (LVR)
+
+Multiple points worth comparing side by side — load them into a DataFrame:
+
+```python
+lvr80 = get("/series/C30/Total_new_commitments.LVR_above_80_pct", start="2024-01-01")
+print(lvr80["entity_label"], "-", lvr80["series_group"])  # LVR above 80% - Total new commitments
+
+df = pd.DataFrame(lvr80["data"])
+df["period"] = pd.to_datetime(df["period"])
+print(df.tail())
+```
+
+### L1 — bank funding & mismatch ratios
+
+```python
+funding = get("/series/L1/Total_funding_and_mismatch.Total_funding")
+latest = funding["data"][-1]
+date = datetime.date.fromisoformat(latest["period"])
+print(f"Total bank funding was NZD {latest['value']:,.0f}m as at {date:%d %B %Y}.")
+# Total bank funding was NZD 622,546m as at 31 May 2026.
+
+df = pd.DataFrame(funding["data"])
+df["period"] = pd.to_datetime(df["period"])
+print(df.tail())
+#         period     value
+# 189 2026-01-31  606679.0
+# 190 2026-02-28  613165.0
+# 191 2026-03-31  621688.0
+# 192 2026-04-30  622769.0
+# 193 2026-05-31  622546.0
+```
+
+### M1 — Consumers Price Index (CPI)
+
+```python
+def cpi_inflation():
+    data = get("/series/M1/Consumers_price_index_CPI.q_q_pct")
+    latest = data["data"][-1]
+    date = datetime.date.fromisoformat(latest["period"])
+    print(f"CPI inflation was {latest['value']}% ({data['entity_label']}) in the quarter to {date:%d %B %Y}.")
+
+    df = pd.DataFrame(data["data"])
+    df["period"] = pd.to_datetime(df["period"])
+    df = df.set_index("period")
+    df.plot(title="CPI Inflation (q/q%)")
+    return df
+
+df_cpi = cpi_inflation()
+# CPI inflation was 1.5% (q/q%) in the quarter to 30 June 2026.
+```
+
+### M5 — GDP (quarterly)
+
+```python
+gdp = get("/series/M5/Production_based_gross_domestic_product_GDP.Real_y_y_pct")
+latest = gdp["data"][-1]
+date = datetime.date.fromisoformat(latest["period"])
+print(f"New Zealand's real GDP grew {latest['value']}% year-on-year in the quarter to {date:%d %B %Y}.")
+# New Zealand's real GDP grew 1.6% year-on-year in the quarter to 31 March 2026.
+
+df = pd.DataFrame(gdp["data"])
+df["period"] = pd.to_datetime(df["period"])
+print(df.tail())
+#         period  value
+# 147 2025-03-31   -0.6
+# 148 2025-06-30   -0.9
+# 149 2025-09-30    1.1
+# 150 2025-12-31    1.5
+# 151 2026-03-31    1.6
+```
+
+### S10 — bank balance sheet (assets)
+
+```python
+assets = get("/series/S10/Assets.Total_assets")
+latest = assets["data"][-1]
+date = datetime.date.fromisoformat(latest["period"])
+print(f"Total NZ registered bank assets were NZD {latest['value']:,.0f}m as at {date:%d %B %Y}.")
+# Total NZ registered bank assets were NZD 773,846m as at 31 May 2026.
+
+df = pd.DataFrame(assets["data"])
+df["period"] = pd.to_datetime(df["period"])
+print(df.tail())
+#         period     value
+# 331 2026-01-31  770305.0
+# 332 2026-02-28  767670.0
+# 333 2026-03-31  785621.0
+# 334 2026-04-30  774932.0
+# 335 2026-05-31  773846.0
+```
+
+### S20 — bank income statement summary
+
+```python
+profit = get("/series/S20/Income_statement.Profit_after_tax", include_provenance=True)
+latest = profit["data"][-1]
+date = datetime.date.fromisoformat(latest["period"])
+print(
+    f"NZ banks' profit after tax was NZD {latest['value']:,.0f}m for the quarter "
+    f"to {date:%d %B %Y} (source: {latest['source_file']})."
+)
+# NZ banks' profit after tax was NZD 1,521m for the quarter to 31 March 2026 (source: hs20.xlsx).
+
+df = pd.DataFrame(profit["data"])
+df["period"] = pd.to_datetime(df["period"])
+print(df.tail())
+#         period   value source_file snapshot_date date_applied period_precision
+# 135 2025-03-31  1991.0   hs20.xlsx    2026-07-25         None           quarter
+# 136 2025-06-30  1872.0   hs20.xlsx    2026-07-25         None           quarter
+# 137 2025-09-30  1913.0   hs20.xlsx    2026-07-25         None           quarter
+# 138 2025-12-31  1976.0   hs20.xlsx    2026-07-25         None           quarter
+# 139 2026-03-31  1521.0   hs20.xlsx    2026-07-25         None           quarter
+```
+
+### BFSD — Bank Financial Strength Dashboard
+
+The Bank Financial Strength Dashboard is a panel (one row per bank per
+period, see `institution` in the API reference above); the institution is
+baked into both `entity_code` (as a `.<Institution>` suffix on the raw id)
+and `entity_slug` (as `<metric>.<Institution>`).
+
+Which banks are covered — `institution` on the entities listing:
+
+```python
+entities = get("/tables/BFSD/entities")
+banks = sorted({e["institution"] for e in entities if e["institution"]})
+print(f"{len(banks)} institutions: {', '.join(banks)}")
+# 23 institutions: ANZ, ANZ Group, ASB, BNZ, BOB, BOC, BOC Group, BOI, CBA Group, CCB, CCB Group,
+# Co-op, Heartland, Heartland NZ, ICBC, ICBC Group, Kiwibank, Rabo Group, Rabobank, SBS, TSB,
+# WBC Group, Westpac
+```
+
+A small function makes it easy to plot any bank's CET1 (Common Equity Tier 1)
+capital ratio, a key measure of financial strength, by name:
+
+```python
+def plot_bank_cet1_ratio(bank_name):
+    data = get(f"/series/BFSD/CET1_capital_ratio.{bank_name}", start="2018-01-01")
+    df = pd.DataFrame(data["data"])
+    df["period"] = pd.to_datetime(df["period"])
+    df = df.set_index("period")
+    print(
+        f"{data['institution']}'s CET1 capital ratio moved from "
+        f"{df['value'].iloc[0]}% in {df.index[0]:%B %Y} to "
+        f"{df['value'].iloc[-1]}% in {df.index[-1]:%B %Y}."
+    )
+    df.plot(title=f"{bank_name} CET1 Capital Ratio")
+    return df
+
+df_kiwibank = plot_bank_cet1_ratio("Kiwibank")
+# Kiwibank's CET1 capital ratio moved from 13.0% in March 2018 to 11.5% in March 2026.
+```
+
+Call it again for a different bank — no need to repeat the fetch/plot logic:
+
+```python
+df_asb = plot_bank_cet1_ratio("ASB")
+# ASB's CET1 capital ratio moved from 10.2% in March 2018 to 14.4% in March 2026.
+```
+
+To compare one metric across *every* bank, first find that metric's
+`entity_slug` per institution from the entities listing, then pass all of
+them to the bulk endpoint in one call. The bulk response only carries the
+raw `entity_code`, not `institution` (bulk stays deliberately minimal — see
+the note at the end of the next section), so map it back yourself before
+pivoting:
+
+```python
+entities = get("/tables/BFSD/entities")
+tier1 = [e for e in entities if e["entity_label"] == "Total Tier 1 capital"]
+
+data = get("/tables/BFSD/data", entity_code=[e["entity_slug"] for e in tier1])
+df = pd.DataFrame(data)
+df["period"] = pd.to_datetime(df["period"])
+
+code_to_institution = {e["entity_code"]: e["institution"] for e in tier1}
+df["institution"] = df["entity_code"].map(code_to_institution)
+
+wide = df.pivot(index="period", columns="institution", values="value")  # NZDm
+print(wide.tail())
+#                 ANZ      ASB      BNZ  ...  Rabobank    SBS    TSB  Westpac
+# period                                 ...
+# 2025-03-31  16353.6  10587.9  12624.6  ...    2423.4  512.1  775.8  10375.0
+# 2025-06-30  16974.1  10856.9  12904.1  ...    2463.9  518.6  783.0  10705.1
+# 2025-09-30  16919.9  11123.7  12637.0  ...    2509.7  526.7  805.8  10664.2
+# 2025-12-31  17584.7  11613.7  12412.9  ...    2548.9  536.7  804.7  10925.9
+# 2026-03-31  17202.4  11569.0  12729.5  ...    2591.4  546.8  804.8  10748.2
+```
+
+### Comparing multiple series at once
+
+The bulk endpoint accepts a repeated `entity_code` parameter — `requests`
+handles a list value the same way — and pivoting the result gives you one
+column per series. You can pass slugs, raw codes, or a mix of both:
+
+```python
+data = get(
+    "/tables/B1/data",
+    entity_code=["USD.D", "AUD.D"],
+    start="2026-01-01",
+)
+
+df = pd.DataFrame(data)
+df["period"] = pd.to_datetime(df["period"])
+wide = df.pivot(index="period", columns="entity_code", values="value")
+print(wide.tail())
+```
+
+Note the bulk endpoint's response rows always carry the raw `entity_code`
+(it stays deliberately minimal — no `entity_slug`/`entity_label` per row, see
+the API reference above), so `wide`'s column headers will show
+`EXR.DS11.D06` / `EXR.DS11.D01` even though the request itself used the
+friendly slugs.
+
+### C70 — new lending by purpose
+
+A closing example that ties several of the patterns above together:
+discover the entities in a table, filter down to the ones you actually
+want (here, each lending category's `"Total"` row via `entity_label_code`),
+fetch each one, and combine them into a single chart — all from one
+function call:
+
+```python
+def new_lending_by_purpose():
+    entities = get("/tables/C70/entities")
+    categories = {
+        "C": "Personal consumer new lending",
+        "D": "Business new lending",
+        "E": "Agriculture new lending",
+        "F": "Other new lending",
+    }
+    totals = [e for e in entities if e["entity_label_code"] in categories and e["entity_label"] == "Total"]
+
+    series = {}
+    for e in totals:
+        data = get(f"/series/C70/{e['entity_slug']}")
+        df = pd.DataFrame(data["data"])
+        df["period"] = pd.to_datetime(df["period"])
+        series[categories[e["entity_label_code"]]] = df.set_index("period")["value"]
+
+    combined = pd.DataFrame(series)
+    combined.plot(figsize=(12, 6), title="New Lending by Purpose (C70)")
+    plt.ylabel("NZDm")
+    plt.tight_layout()
+    return combined
+
+lending_df = new_lending_by_purpose()
+lending_df.tail()
+```
+
+## License
+
+The API server code in this repository is provided as-is for personal
+research and teaching purposes. The underlying data remains subject to
+RBNZ's terms of use linked above.

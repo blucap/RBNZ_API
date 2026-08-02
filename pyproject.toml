@@ -1,0 +1,18 @@
+[project]
+name = "rbnz-api"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.139.2",
+    "fastexcel>=0.20.2",
+    "ipykernel>=7.3.0",
+    "lxml>=6.1.1",
+    "matplotlib>=3.11.1",
+    "numpy>=2.4.6",
+    "pandas>=3.0.5",
+    "polars>=1.43.0",
+    "pyarrow>=25.0.0",
+    "python-calamine>=0.8.2",
+    "requests>=2.34.2",
+    "uvicorn>=0.51.0",
+]

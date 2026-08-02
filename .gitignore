@@ -1,0 +1,9 @@
+.venv/
+data/raw/
+data/parsed/
+data/ingest.log
+__pycache__/
+*.pyc
+.idea/
+.ingest_email_password
+.ingest_alert_email
