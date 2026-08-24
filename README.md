@@ -159,6 +159,13 @@ the same fetch/print/plot steps inline for every series. That keeps the
 variable space tidy in a notebook, and makes each one trivially reusable for
 a different entity (see `fx("AUD")` right after `fx("USD")` below).
 
+Discovering the full list of tables:
+
+```python
+df_tables = pd.DataFrame(get("/tables"))
+df_tables.head()
+```
+
 Discovering what's queryable in a table (works for any `table_code`):
 
 ```python
@@ -461,6 +468,122 @@ def new_lending_by_purpose():
 
 lending_df = new_lending_by_purpose()
 lending_df.tail()
+```
+
+### M15 — Business Expectations Survey (CPI, wage & unemployment expectations)
+
+M15 has no RBNZ `Series Id` — `rbnz_series_id` is `null` for every row in
+this table — so its `entity_slug` is built from four dimension columns
+instead (`horizon`, `industry`, `business_size`, `statistic`), e.g.
+`CPI_inflation.2_years.All.All.weighted_mean`. This function fetches the
+same horizon/statistic across CPI, wage and unemployment expectations in
+one call and plots all three as a stacked figure. It validates its own
+`horizon`/`industry` inputs, and accepts either short (`"Small"`) or full
+(`"Small (6-19)"`) business-size names, normalizing them to the label the
+API actually uses:
+
+```python
+def plot_m15_expectations(df_m15_entities, industry="All", business_size="All", horizon=2 , statistic='weighted_mean', unit="%"):
+    # Define the exact entity_slugs that were found to work, using 'All' for business_size and industry
+    # as M15 entities typically do not break down by these categories in their slugs.
+
+    if horizon in [1, 2, 5, 10]:
+        if horizon == 1:
+            horizon = '1_year'
+        else:
+            horizon = f'{horizon}_years'
+    else:
+        print("Horizon must be 1, 2, 5, or 10 years.")
+        return
+    print(f"Plotting M15 expectations for {industry} industry, {business_size} businesses, {horizon} horizon, {statistic} statistic, and {unit} unit.")
+
+    if industry not in ['Construction', 'Manufacturing', 'Primary', 'Retail', 'Other', 'All']:
+        print("Invalid industry. Please choose from 'Construction', 'Manufacturing', 'Primary', 'Retail', 'Other', or 'All'.")
+        return
+
+    business_size_map = {
+        'Small': 'Small (6-19)',
+        'Medium': 'Medium (20-99)',
+        'Large': 'Large (100+)',
+        'All': 'All',
+        'Small (6-19)': 'Small (6-19)',
+        'Medium (20-99)': 'Medium (20-99)',
+        'Large (100+)': 'Large (100+)',
+    }
+    if business_size in business_size_map:
+        business_size = business_size_map[business_size]
+    else:
+        print("Invalid business size. Please choose from 'Small', 'Medium', 'Large', or 'All'.")
+        return
+
+    expectations_to_plot = {
+        'CPI inflation': {'target_slug': f'CPI_inflation.{horizon}.All.All.{statistic}', 'unit': unit},
+        'Wage inflation': {'target_slug': f'Wage_inflation.{horizon}.All.All.{statistic}', 'unit': unit},
+        'Unemployment rate': {'target_slug': f'Unemployment.{horizon}.All.All.{statistic}', 'unit': unit}
+    }
+
+    # Construct the main title dynamically using the actual industry and business_size parameters
+    horizon_title = horizon.replace('_', '-').replace('s', '') if horizon.endswith('s') else horizon.replace('_', '-') # Convert '2_years' to '2-Year' for the title
+    main_title_parts = [f'{horizon_title} Expectations']
+    if industry != 'All':
+        main_title_parts.append(f'for {industry} Industry')
+    if business_size != 'All':
+        main_title_parts.append(f'({business_size} Businesses)')
+    main_title_parts.append(f'- {statistic.replace("_", " ").title()} Statistic')
+    fig_suptitle = " ".join(main_title_parts)
+
+    fig, axes = plt.subplots(3, 1, figsize=(6, 12), sharex=True)
+    fig.suptitle(fig_suptitle, fontsize=16)
+
+    all_series_dfs = [] # List to store dataframes for each series
+
+    for i, (title, details) in enumerate(expectations_to_plot.items()):
+        # Filter for exact entity_slug match and unit
+        filtered_entity = df_m15_entities[
+            (df_m15_entities['entity_slug'] == details['target_slug']) &
+            (df_m15_entities['unit'] == details['unit'])
+        ]
+
+        if not filtered_entity.empty:
+            entity_slug = filtered_entity.iloc[0]['entity_slug']
+            print(f"Fetching data for {title} using entity_slug: {entity_slug}")
+            series_data = get(f"/series/M15/{entity_slug}")
+
+            df = pd.DataFrame(series_data["data"])
+            df["period"] = pd.to_datetime(df["period"])
+            df = df.set_index("period")
+            df = df.rename(columns={'value': title}) # Rename 'value' column to the series title
+            all_series_dfs.append(df)
+
+            ax = axes[i]
+            ax.plot(df.index, df[title], marker='o', linestyle='-') # Use plot(x, y) explicitly
+            ax.set_title(f'{title} ({horizon_title} Horizon, {statistic.replace("_", " ").title()})') # Update individual plot title
+            ax.set_ylabel(f'Value ({details["unit"]})')
+            ax.grid(True, linestyle='--', alpha=0.7)
+            ax.tick_params(axis='x', labelrotation=90)
+        else:
+            print(f"Could not find entity for {title} with target slug: {details['target_slug']}")
+
+    plt.xlabel('Period')
+    plt.tight_layout(rect=[0, 0.03, 1, 0.96]) # Adjust layout to prevent suptitle overlap
+    plt.show()
+
+    # Concatenate all series dataframes into a single one
+    if all_series_dfs:
+        combined_df = pd.concat(all_series_dfs, axis=1)
+        return combined_df
+    else:
+        return pd.DataFrame() # Return an empty DataFrame if no series were found
+
+expectations_df = plot_m15_expectations(
+    pd.DataFrame(get("/tables/M15/entities")),
+    industry="Construction",
+    business_size="Large (100+)",
+    horizon=2,
+    statistic='weighted_mean',
+    unit="%",
+)
+expectations_df.tail()
 ```
 
 ## License

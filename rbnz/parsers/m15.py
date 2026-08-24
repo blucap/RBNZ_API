@@ -61,7 +61,8 @@ def parse_m15_file(path: Path) -> pl.DataFrame:
 
     records = []
     for row in data_rows:
-        period = date.fromisoformat(row[col_idx["Quarter"]])
+        quarter = row[col_idx["Quarter"]]
+        period = quarter if isinstance(quarter, date) else date.fromisoformat(quarter)
         dims = [row[col_idx[c]] for c in DIMENSION_COLUMNS]
         entity_prefix = ".".join(_slug(d) for d in dims)
         series_name = row[col_idx["series_name"]]
