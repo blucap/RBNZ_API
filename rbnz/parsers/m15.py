@@ -27,6 +27,8 @@ from rbnz.schema import LONG_SCHEMA
 TABLE_CODE = "M15"
 PERIOD_PRECISION = "quarter"
 
+PERIOD_COLUMN_NAMES = ("time_period", "Quarter")
+
 DIMENSION_COLUMNS = ["statistic", "horizon", "business_size", "industry"]
 
 # (unit, human-readable label) per measure column.
@@ -59,9 +61,17 @@ def parse_m15_file(path: Path) -> pl.DataFrame:
 
     col_idx = {name: header.index(name) for name in header}
 
+    # RBNZ renamed the period column from "Quarter" (native date cells) to
+    # "time_period" (ISO date strings) in the 2026-11-30 release; accept either.
+    period_col = next((c for c in PERIOD_COLUMN_NAMES if c in col_idx), None)
+    if period_col is None:
+        raise ValueError(
+            f"{path}: no period column found (expected one of {PERIOD_COLUMN_NAMES}); header={header}"
+        )
+
     records = []
     for row in data_rows:
-        quarter = row[col_idx["Quarter"]]
+        quarter = row[col_idx[period_col]]
         period = quarter if isinstance(quarter, date) else date.fromisoformat(quarter)
         dims = [row[col_idx[c]] for c in DIMENSION_COLUMNS]
         entity_prefix = ".".join(_slug(d) for d in dims)
