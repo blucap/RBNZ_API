@@ -61,19 +61,25 @@ the API service) used to run this project's own deployment, but it assumes
 two things that are specific to that deployment and won't be true for you
 out of the box:
 
-- **Whitelisted access to rbnz.govt.nz.** RBNZ's site sits behind
-  Cloudflare, and RBNZ requires programmatic access to be arranged with
-  them directly — a whitelisted source IP plus a custom `User-Agent` (see
-  the `USER_AGENT` constant in `rbnz/ingest.py`). Don't attempt to route
-  around a Cloudflare challenge by any other means (fingerprint spoofing,
-  headless-browser tricks, etc.) — if you're not whitelisted, download
-  manually instead (below), or get in touch with RBNZ about your own use
-  case.
+- **RBNZ's automated-access conditions.** RBNZ's site sits behind
+  Cloudflare. Automated requests must carry a `User-Agent` of the form
+  `RBNZ-Automated-Agent/<organisation>/<application>` and stay within
+  120 requests per hour; more than that needs RBNZ's approval via the
+  high-rate access form. Set the `USER_AGENT` constant in
+  `rbnz/ingest.py` to your own organisation and application, and read the
+  automated-access conditions in RBNZ's
+  [Terms of Use](https://www.rbnz.govt.nz/about-our-site/terms-of-use)
+  first. To stay within the limit, `rbnz/ingest.py` downloads only the
+  files of tables that have a parser (about 75 requests a run, 10 seconds
+  apart). Don't attempt to route around a Cloudflare challenge by any
+  other means (fingerprint spoofing, headless-browser tricks, etc.) — if
+  your requests are challenged, download manually instead (below), or get
+  in touch with RBNZ.
 - **Local systemd services.** `rbnz/ingest.py` restarts services named in
   `API_SERVICES` after every reparse; that list is empty by default here,
   so this step is a no-op unless you've set up your own systemd units.
 
-The simplest way to get data locally, without any RBNZ arrangement, is the
+The simplest way to get data locally, without any automated access, is the
 manual path the pipeline itself falls back on:
 
 1. Visit the

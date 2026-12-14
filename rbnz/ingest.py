@@ -1,11 +1,13 @@
 """Daily automated pipeline: download the RBNZ Data file index page, sync
-every listed .xlsx into data/raw, reparse every table that has a parser, and
-restart the API service so it serves the fresh data.
+every listed .xlsx that belongs to a table with a parser into data/raw,
+reparse every table that has a parser, and restart the API service so it
+serves the fresh data.
 
-RBNZ requires programmatic access to be arranged with them directly (a
-whitelisted source IP, and a custom User-Agent identifying the approved
-request source -- see the Access constraint section in this project's
-README). This is the only module intended to fetch rbnz.govt.nz.
+RBNZ's standard automated-access conditions (see the Access section in
+this project's README and RBNZ's Terms of Use) require every request to
+carry a User-Agent of the form RBNZ-Automated-Agent/<organisation>/<application>
+and automated access to stay within 120 requests/hour. This is the only
+module intended to fetch rbnz.govt.nz.
 
 The API restart is NOT gated on every table parsing successfully -- a
 parser only writes its table's parquet after it finishes without error, so
@@ -42,14 +44,16 @@ import requests
 import urllib3.util.connection as urllib3_connection
 from lxml import html
 
-USER_AGENT = "rbnz-approved-agent/rsd-60397"
+# Set this to identify your own organisation and application, in RBNZ's
+# required format: RBNZ-Automated-Agent/<organisation>/<application>.
+USER_AGENT = "RBNZ-Automated-Agent/YourOrganisation/YourApplication"
 INDEX_URL = "https://www.rbnz.govt.nz/statistics/series/data-file-index-page"
 
 # rbnz.govt.nz resolves to both A and AAAA records. If your host has a working
 # native IPv6 route, requests/urllib3 will connect over IPv6 by default and
-# may egress on an address RBNZ hasn't whitelisted, which Cloudflare then
-# challenges (403 Cf-Mitigated). RBNZ whitelists a specific IPv4 address, so
-# every request in this process is forced over IPv4 to actually land on it.
+# egress on a different address than you expect. Forcing IPv4 keeps the
+# source address predictable, which matters if RBNZ has approved a specific
+# IPv4 address for you (e.g. under its high-rate access arrangement).
 urllib3_connection.allowed_gai_family = lambda: socket.AF_INET
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -66,14 +70,16 @@ NON_PARSER_MODULES = {"common", "organize_downloads", "series_tagger", "__init__
 # you're not running it as a systemd service at all.
 API_SERVICES = ["rbnz-api.service"]
 
-# Whole run is ~130 requests; RBNZ's cap is 292/hour. This delay plus the
-# hard budget guard in sync_all() keeps a single run nowhere near the limit
-# even though headroom is already generous.
-REQUEST_DELAY_SECONDS = 1.5
-REQUEST_BUDGET_PER_HOUR = 292
+# RBNZ's standard cap is 120 requests/hour. A run makes ~75 requests (the
+# index page plus the files of parsed tables; see parsed_table_codes()).
+# The budget sits below 120 so 429 retries, which are real requests too and
+# are counted by _get_with_retry, can't push a run over the cap. The delay
+# spreads a run over ~15 minutes rather than one concentrated burst.
+REQUEST_DELAY_SECONDS = 10.0
+REQUEST_BUDGET_PER_HOUR = 110
 
-# Seen on a real run (2026-07-30): 129 requests at REQUEST_DELAY_SECONDS
-# apart is well under the 292/hour approved budget, but still trips a
+# Seen on a real run (2026-07-30): 129 requests 1.5s apart, well under the
+# hourly budget then in force, still tripped a
 # burst-rate 429 from RBNZ/Cloudflare for a handful of files. Retry those
 # with backoff rather than letting sync_file() give up immediately -- a
 # failed file just means reparse_all() re-uses yesterday's snapshot, so
@@ -146,12 +152,28 @@ def _headers() -> dict[str, str]:
     return {"User-Agent": USER_AGENT}
 
 
+# Every HTTP request this process sends to rbnz.govt.nz, retries included.
+_request_count = 0
+
+
+def parsed_table_codes() -> set[str]:
+    """Table codes with a parser module, e.g. {"b1", "c5", ...}. Only these
+    tables' files are downloaded: the index page lists ~129 files, but the
+    rest have no parser, and fetching them would push a run past RBNZ's
+    120 requests/hour. Adding a parser module adds its table here, so the
+    next run downloads its files.
+    """
+    return {p.stem for p in PARSERS_DIR.glob("*.py") if p.stem not in NON_PARSER_MODULES}
+
+
 def _get_with_retry(url: str, timeout: int) -> requests.Response:
     """GET url, retrying on 429 with backoff (Retry-After header if RBNZ
     sends one, else exponential). Any other status is returned as-is for
     the caller's own raise_for_status() to handle.
     """
+    global _request_count
     for attempt in range(MAX_RETRIES_ON_429 + 1):
+        _request_count += 1
         resp = requests.get(url, headers=_headers(), timeout=timeout)
         if resp.status_code != 429 or attempt == MAX_RETRIES_ON_429:
             return resp
@@ -261,9 +283,8 @@ def sync_file(code: str, filename: str, url: str, today: date) -> str:
 
 def sync_all(manifest: list[tuple[str, str, str]], today: date) -> dict[str, list[str]]:
     results: dict[str, list[str]] = {"new": [], "changed": [], "unchanged": [], "failed": []}
-    request_count = 0
     for code, filename, url in manifest:
-        if request_count >= REQUEST_BUDGET_PER_HOUR - 1:
+        if _request_count >= REQUEST_BUDGET_PER_HOUR:
             remaining = len(manifest) - len(results["new"]) - len(results["changed"]) - len(
                 results["unchanged"]
             ) - len(results["failed"])
@@ -275,7 +296,6 @@ def sync_all(manifest: list[tuple[str, str, str]], today: date) -> dict[str, lis
             results[status].append(f"{code}/{filename}")
         except Exception as exc:
             results["failed"].append(f"{code}/{filename}: {exc}")
-        request_count += 1
         time.sleep(REQUEST_DELAY_SECONDS)
     return results
 
@@ -287,7 +307,7 @@ def reparse_all() -> dict[str, str]:
     failed, so the caller can both restart the API on the tables that did
     succeed and alert with the specifics of the ones that didn't.
     """
-    modules = sorted(p.stem for p in PARSERS_DIR.glob("*.py") if p.stem not in NON_PARSER_MODULES)
+    modules = sorted(parsed_table_codes())
     failed = {}
     for name in modules:
         proc = subprocess.run(
@@ -318,10 +338,19 @@ def main() -> None:
     today = date.today()
 
     print(f"=== RBNZ ingest run: {today.isoformat()} ===")
-    index_content = fetch_index_page()
+    try:
+        index_content = fetch_index_page()
+    except Exception as exc:
+        # Most likely cause: the User-Agent is being challenged. Nothing is
+        # downloaded or reparsed, so the API keeps serving the previous data.
+        alert("RBNZ ingest: index page fetch failed", f"{today.isoformat()}: {exc}")
+        raise
     save_index_snapshot(index_content, today)
-    manifest = prioritize_manifest(parse_manifest(index_content))
-    print(f"Manifest: {len(manifest)} files listed on the index page.")
+    full_manifest = parse_manifest(index_content)
+    codes = parsed_table_codes()
+    manifest = prioritize_manifest([entry for entry in full_manifest if entry[0] in codes])
+    print(f"Manifest: {len(full_manifest)} files listed on the index page, "
+          f"{len(manifest)} belong to parsed tables and will be downloaded.")
 
     download_start = time.monotonic()
     results = sync_all(manifest, today)
@@ -329,11 +358,18 @@ def main() -> None:
     print(
         f"Download summary: {len(results['new'])} new, {len(results['changed'])} changed, "
         f"{len(results['unchanged'])} unchanged, {len(results['failed'])} failed "
-        f"(took {_format_duration(download_elapsed)})."
+        f"(took {_format_duration(download_elapsed)}, {_request_count} requests incl. index page)."
     )
     for status in ("new", "changed", "failed"):
         for entry in results[status]:
             print(f"  [{status}] {entry}")
+
+    if results["failed"]:
+        alert(
+            f"RBNZ ingest: {len(results['failed'])} download(s) failed",
+            f"{today.isoformat()}: these tables keep their previous snapshot this run:\n\n"
+            + "\n".join(results["failed"]),
+        )
 
     reparse_start = time.monotonic()
     failed_parsers = reparse_all()
