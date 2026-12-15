@@ -75,9 +75,11 @@ out of the box:
   other means (fingerprint spoofing, headless-browser tricks, etc.) — if
   your requests are challenged, download manually instead (below), or get
   in touch with RBNZ.
-- **Local systemd services.** `rbnz/ingest.py` restarts services named in
-  `API_SERVICES` after every reparse; that list is empty by default here,
-  so this step is a no-op unless you've set up your own systemd units.
+- **Local systemd services.** `rbnz/ingest.py` restarts the systemd
+  `--user` services named in `API_SERVICES` after every reparse, so a
+  running API picks up the new data. The list is empty by default, so
+  this step does nothing until you add your own unit names, e.g.
+  `API_SERVICES = ["rbnz-api.service"]`.
 
 The simplest way to get data locally, without any automated access, is the
 manual path the pipeline itself falls back on:

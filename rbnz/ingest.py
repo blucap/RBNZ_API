@@ -68,7 +68,8 @@ NON_PARSER_MODULES = {"common", "organize_downloads", "series_tagger", "__init__
 # restarted after a reparse so they don't keep serving stale data. Adjust
 # to match however you've deployed rbnz.api.app -- leave empty (`[]`) if
 # you're not running it as a systemd service at all.
-API_SERVICES = ["rbnz-api.service"]
+# e.g. ["rbnz-api.service"]
+API_SERVICES: list[str] = []
 
 # RBNZ's standard cap is 120 requests/hour. A run makes ~75 requests (the
 # index page plus the files of parsed tables; see parsed_table_codes()).
